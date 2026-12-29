@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: write
-  id-token: write
-  attestations: write
 
 jobs:
   release:
@@ -25,47 +23,31 @@ jobs:
       run: |
         $version = ([xml](Get-Content app/GHelper.csproj)).Project.PropertyGroup.AssemblyVersion
         $tag = "${{ github.event.release.tag_name }}"
-        if ($tag -ne "v$version") { throw "Tag $tag does not match AssemblyVersion $version" }
+        if ($tag -ne "v$version" -and -not $tag.StartsWith("v$version-")) {
+          throw "Tag $tag does not match AssemblyVersion $version (expected v$version or v$version-*)"
+        }
 
     - name: Publish
       run: |
         dotnet publish app/GHelper.sln --configuration Release --runtime win-x64 -p:PublishSingleFile=true --no-self-contained
 
-    - name: Upload unsigned EXE
-      id: upload-unsigned
+    - name: Create ZIP
+      run: |
+        $publishDir = "app/bin/x64/Release/net10.0-windows/win-x64/publish"
+        Compress-Archive -Path "$publishDir/GHelper.exe" -DestinationPath "$publishDir/GHelper.zip" -Force
+
+    - name: Upload workflow artifacts
       uses: actions/upload-artifact@v7
       with:
-        path: app/bin/x64/Release/net10.0-windows/win-x64/publish/GHelper.exe
+        name: GHelper-release
+        path: |
+          app/bin/x64/Release/net10.0-windows/win-x64/publish/GHelper.exe
+          app/bin/x64/Release/net10.0-windows/win-x64/publish/GHelper.zip
 
-    - id: sign-exe
-      uses: signpath/github-action-submit-signing-request@v2
-      with:
-        api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-        organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
-        project-slug: ${{ secrets.SIGNPATH_PROJECT }}
-        signing-policy-slug: ${{ secrets.SIGNPATH_POLICY }}
-        github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
-        wait-for-completion: true
-        output-artifact-directory: './signed'
-
-    - name: Create ZIP from signed EXE
-      run: powershell Compress-Archive ./signed/GHelper.exe ./signed/GHelper.zip
-
-    - name: Upload signed EXE as workflow artifact
-      uses: actions/upload-artifact@v7
-      with:
-        name: GHelper-signed
-        path: ./signed/GHelper.exe
-
-    - name: Upload signed EXE and ZIP
+    - name: Upload EXE and ZIP to Release
       if: github.event_name == 'release'
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        gh release upload "${{ github.event.release.tag_name }}" ./signed/GHelper.exe ./signed/GHelper.zip --clobber
-    - name: Generate SLSA build provenance attestation
-      uses: actions/attest-build-provenance@v4
-      with:
-        subject-path: |
-          ./signed/GHelper.exe
-          ./signed/GHelper.zip
+        $publishDir = "app/bin/x64/Release/net10.0-windows/win-x64/publish"
+        gh release upload "${{ github.event.release.tag_name }}" "$publishDir/GHelper.exe" "$publishDir/GHelper.zip" --clobber
